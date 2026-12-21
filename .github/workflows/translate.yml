@@ -1,0 +1,37 @@
+name: Translate public descriptions
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [translate.py]
+  schedule:
+    - cron: "53 0,6,12,18 * * *"
+permissions:
+  contents: write
+concurrency:
+  group: translated-catalog
+  cancel-in-progress: false
+jobs:
+  translate:
+    if: github.repository == 'arielmelnik123/domnika-public-index' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Check for new descriptions
+        id: check
+        run: |
+          python3 translate.py --check
+      - name: Install CPU-only inference libraries
+        if: steps.check.outputs.changed == 'yes'
+        run: python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: "ctranslate2>=4.6,<5" "sentencepiece>=0.2,<0.3" "numpy<3"
+      - name: Generate and publish translated copy
+        if: steps.check.outputs.changed == 'yes'
+        env:
+          OMP_NUM_THREADS: '4'
+        run: |
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          python3 -u translate.py --publish
