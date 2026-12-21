@@ -22,7 +22,7 @@ async function collect(n){
  for(const b of [0,1])for(const [c,id] of ids.entries()){
  const path=(b?'prodazhbi':'naemi')+'/'
  let url=['https://www.imot.bg/obiavi/'+path+'grad-'+id,'https://www.olx.bg/nedvizhimi-imoti/'+path+'apartamenti/'+id+'/','','https://www.imoti.info/'+path+'grad-'+id][n]
- for(let page=1;page<=4;page++){
+ for(let page=1;page<=(c<4?7:4);page++){
  try{
  const res=await get(url),$=load(new TextDecoder(n===0?'windows-1251':'utf8').decode(await res.arrayBuffer()))
  const before=rows.size, total=counts[n]||0
@@ -55,7 +55,38 @@ async function collect(n){
  }
  }
 }
-await Promise.all([0,1,3].map(collect))
+const cities=['Sofia','Plovdiv','Varna','Burgas','Ruse','Stara Zagora','Pleven','Veliko Tarnovo']
+const pause=()=>new Promise(resolve=>setTimeout(resolve,1700))
+async function more(n){
+ const links=n===2?['properties-for-rent-in-Sofia.html','rental-properties-in-plovdiv.html','rental-properties-in-Varna.html',...cities.slice(0,4).map(x=>'Properties_in_the_town_of_'+x+'/index.html')].map(x=>'https://www.bulgarianproperties.com/'+x):n===4?['https://realting.com/bulgaria/property-to-rent/apartments','https://realting.com/bulgaria/apartments']:['https://www.homes.bg/']
+ for(const link of links){
+ try{
+ const html=await (await get(link)).text(),$=load(html)
+ if(n===2)for(const item of html.split(/<script data-id="\d+" type="application\/ld\+json">/).slice(1))try{
+ const j=JSON.parse(item.split('</script>')[0]),url=j.url,c=cities.indexOf(j.address.addressLocality)
+ if(c<0||!/^https:\/\/(www\.)?bulgarianproperties\.com\//.test(url)||!/apartment|studio/i.test(url)||!/for_sale|for_rent/.test(url))continue
+ const p=Number(item.match(/class="(?:new|regular)-price">\s*([\d ,]+)\s*<span/)?.[1]?.replace(/[^\d]/g,'')),r=/studio/i.test(url)?1:Number(url.match(/(\d)-bedroom/i)?.[1])+1
+ const img=item.match(/data-src="(https:\/\/static\.bulgarianproperties\.com[^"]+)"/)?.[1]
+ if(img)add({n,b:+url.includes('for_sale'),c,d:j.address.streetAddress||towns[c],url,p,m:+j.floorSize.value,r,imgs:[img],details:j.description||''})
+ }catch{}
+ if(n===4)for(const card of $('.objects-list .teaser-tile')){
+ const e=$(card),url=e.find('a').first().attr('href')||'',img=e.find('img').first().attr('src')
+ const c=cities.indexOf(e.find('.route').first().text().split(',')[0].trim()),p=Number(e.find('.price-item').first().attr('data-price-eur')?.replace(/[\s€]/g,''))
+ if(!img||c<0||!/^https:\/\/realting\.com\/bulgaria\/property(-to-rent)?\/\d+/.test(url))continue
+ add({c,n,b:+url.includes('/property/'),url,imgs:[img],p,m:parseFloat(e.find('[title="Area"]').first().text()),r:parseInt(e.find('[title="Rooms"]').first().text()),d:towns[c],details:e.find('.desc').text()})
+ }
+ if(n===5)for(const card of $('a[href^="/offer/apartament-"]')){
+ const e=$(card),href=e.attr('href'),addr=e.find('.address').text().split(',').map(s=>s.trim()),c=towns.indexOf(addr.pop())
+ const details=e.find('.title').text().trim(),price=e.find('.price tr').first().text(),img=e.find('img').first().attr('src')
+ if(!img||c<0||!price.includes('EUR')||!/^\/offer\/apartament-(za-prodazhba|pod-naem)\//.test(href))continue
+ const r=['','едностаен','двустаен','тристаен','четиристаен','петстаен'].indexOf(details.split(',')[0].trim().toLowerCase())
+ add({n,c,b:+href.includes('za-prodazhba'),url:'https://www.homes.bg'+href,imgs:[img],r,p:Number(price.replace(/\D/g,'')),m:Number(details.match(/(\d+)\s*m²/)?.[1]),d:addr.join(', ').replace(/^(жк|кв)\.\s*/i,'')||towns[c],details})
+ }
+ }catch(e){console.log(n,e.message)}
+ await pause()
+ }
+}
+await Promise.all([...([0,1,3].map(collect)),...([2,4,5].map(more))])
 if(fs.existsSync('partners.json'))for(const endpoint of read('partners.json')){
 try{
  if(!/^https:\/\//.test(endpoint))continue
