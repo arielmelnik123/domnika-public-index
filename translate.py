@@ -1,5 +1,9 @@
 """Incremental offline translation of Domnika's public, sanitized advertisement text.
 
+Release offline-v2. OPUS-MT by Helsinki-NLP (CC BY 4.0)
+https://github.com/Helsinki-NLP/OPUS-MT-train
+https://creativecommons.org/licenses/by/4.0/
+English to Russian uses the OPUS-MT model converted to CT2 by Sams200.
 Model registry: https://github.com/argosopentech/argospm-index
 Inference is local. The only network requests are for the Argos models and the
 repository's own changes. Keys are the first 16 hex digits of a SHA256 digest
@@ -16,7 +20,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-LANGS = ["en", "ru", "de", "pl", "ro", "bg"]
+LANGS = ["en", "ru", "pl", "de", "ro", "bg"]
 OUT = Path("translations")
 PUBLISH = "--publish" in sys.argv
 MODELS = {}
@@ -43,6 +47,7 @@ def clean(s):
     s = re.sub(r"(?i)\bет\.(?=\s*\d)", "етаж ", s)
     s = re.sub(r"(?i)\bтец\b", "централно отопление", s)
     s = re.sub(r"(?i)\bж\.\s*к\.", "квартал ", s)
+    s = re.sub(r"(?i)(тухла|тухлен[аои]?|brick(?:work)?s?)(?=\W|$)", "", s)
     return s[:850].strip()
 
 
@@ -65,6 +70,8 @@ def load_rows():
 
 
 def existing(lang):
+    if lang == "ru" and not (OUT / "OPUS-MT.txt").exists():
+        return {}
     path = OUT / (lang + ".json")
     return json.loads(path.read_text()) if path.exists() else {}
 
@@ -81,11 +88,67 @@ def check(rows):
             print("changed=" + ("yes" if changed else "no"), file=f)
 
 
+class LegacyBPE:
+    def __init__(self, file):
+        from subword_nmt.apply_bpe import BPE
+        from sacremoses import MosesTokenizer, MosesDetokenizer
+        self.tokenizer = MosesTokenizer(lang="en")
+        self.detok = MosesDetokenizer(lang="pl")
+        with file.open() as codes:
+            self.bpe = BPE(codes)
+
+    def encode(self, sentences, **_):
+        return [self.bpe.segment_tokens(self.tokenizer.tokenize(s)) for s in sentences]
+
+    def decode(self, pieces):
+        return self.detok.detokenize(" ".join(pieces).replace("@@ ", "").split())
+
+
+def opus_ru():
+    import ctranslate2
+    import sentencepiece
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        try:
+            url = "https://object.pouta.csc.fi/OPUS-MT-models/en-ru/opus-2020-01-16.zip"
+            archive = root / "opus.zip"
+            subprocess.run(["curl", "--max-time", "65", "--proto", "=https", "-fsSL", url,
+                            "-o", str(archive)], check=True)
+            with ZipFile(archive) as z:
+                for info in z.infolist():
+                    if info.filename.endswith((".npz", ".yml", ".spm")):
+                        z.extract(info, folder)
+            npz = next(x for x in root.rglob("*.npz") if "best" not in x.name and "decoder" not in x.name)
+            vocabs = list(root.rglob("*vocab*yml"))
+            assert len(vocabs) == 1
+            ctranslate2.converters.MarianConverter(str(npz), [str(vocabs[0])] * 2).convert(
+                str(root / "ct2"), quantization="int8")
+            enc = next(root.rglob("*en.spm"))
+            dec = next(root.rglob("*ru.spm"))
+            model_path = root / "ct2"
+        except Exception as e:
+            print("Using OPUS-MT preconverted weights", str(e)[:110])
+            base = "https://huggingface.co/Sams200/opus-mt-en-ru/resolve/main/"
+            for name in ("config.json", "model.bin", "source.spm", "target.spm", "shared_vocabulary.json"):
+                subprocess.run(["curl", "--retry", "2", "--max-time", "105", "--proto", "=https",
+                                "-fsSL", base + name, "-o", str(root / name)], check=True)
+            enc, dec = root / "source.spm", root / "target.spm"
+            model_path = root
+        tokenizer = sentencepiece.SentencePieceProcessor(model_file=str(enc))
+        decoder = sentencepiece.SentencePieceProcessor(model_file=str(dec))
+        engine = ctranslate2.Translator(str(model_path), device="cpu", compute_type="int8",
+                                       inter_threads=1, intra_threads=4)
+        return tokenizer, engine, "", decoder
+
+
 def model(src, dst):
     import ctranslate2
     import sentencepiece
     pair = src + "_" + dst
     if pair in MODELS:
+        return MODELS[pair]
+    if pair == "en_ru":
+        MODELS[pair] = opus_ru()
         return MODELS[pair]
     version = "1_3" if pair == "en_de" else "1_9"
     link = "https://argos-net.com/v1/translate-" + pair + "-" + version + ".argosmodel"
@@ -98,16 +161,17 @@ def model(src, dst):
             # Use raw package data only, never execute package code.
             for info in z.infolist():
                 name = info.filename
-                if name.endswith(("/metadata.json", "/sentencepiece.model")) or "/model/" in name:
+                if name.endswith(("/metadata.json", "/sentencepiece.model", "/bpe.model")) or "/model/" in name:
                     z.extract(info, folder)
         root = next(Path(folder).glob("*/metadata.json")).parent
         metadata = json.loads((root / "metadata.json").read_text())
         assert metadata["from_code"] == src and metadata["to_code"] == dst
         prefix = metadata.get("target_prefix", "")
-        tok = sentencepiece.SentencePieceProcessor(model_file=str(root / "sentencepiece.model"))
+        tok = (LegacyBPE(root / "bpe.model") if (root / "bpe.model").exists() else
+               sentencepiece.SentencePieceProcessor(model_file=str(root / "sentencepiece.model")))
         translator = ctranslate2.Translator(str(root / "model"), device="cpu", compute_type="int8",
                                            inter_threads=1, intra_threads=4)
-        MODELS[pair] = tok, translator, prefix
+        MODELS[pair] = tok, translator, prefix, tok
     return MODELS[pair]
 
 
@@ -128,7 +192,7 @@ def pieces(text):
 def translate(items, src, dst):
     if not items:
         return {}
-    tok, mt, prefix = model(src, dst)
+    tok, mt, prefix, decoder = model(src, dst)
     sentences = {k: list(pieces(text)) for k, text in items.items()}
     unique = list(dict.fromkeys(piece for a in sentences.values() for piece in a))
     batch = tok.encode(unique, out_type=str)
@@ -140,8 +204,11 @@ def translate(items, src, dst):
         ids = result.hypotheses[0]
         if prefix and ids[:1] == [prefix]:
             ids = ids[1:]
-        value = tok.decode(ids).replace("▁", " ").strip()
+        value = decoder.decode(ids).replace("▁", " ").strip()
         value = re.sub(r"(\b.{3,28}?\b)(?:\s*\1){3,}", r"\1", value)
+        if src == "bg":
+            value = re.sub(r"(?i)\b(one|two|three|four|five|\d)[ -]bedroom(?=\s+apartment|\s+flat|[,.]|$)", r"\1-room", value)
+        value = re.sub(r"(?<=\d)\s*([mм])2\b", r" \1²", value).strip(" ,")
         if (not value or "<unk>" in value or "@" in value or "://" in value
                 or re.search(r"\d{8,}", value) or len(value) > 4 * len(s) + 30):
             value = ""
@@ -155,7 +222,12 @@ def translate(items, src, dst):
 
 def publish(translations):
     OUT.mkdir(exist_ok=True)
-    paths = []
+    credit = OUT / "OPUS-MT.txt"
+    credit.write_text("Russian text generated locally with OPUS-MT by Helsinki-NLP. "
+                      "English to Russian model and other OPUS-MT models licensed CC BY 4.0.\n"
+                      "https://github.com/Helsinki-NLP/OPUS-MT-train\n"
+                      "https://creativecommons.org/licenses/by/4.0/\n")
+    paths = [str(credit)]
     for lang, data in translations.items():
         f = OUT / (lang + ".json")
         paths.append(str(f))
@@ -179,6 +251,8 @@ def main():
         return check(rows)
     maps = {lang: {k: s for k, s in existing(lang).items() if k in rows and rows[k][0] != lang}
             for lang in LANGS}
+    if not (OUT / "OPUS-MT.txt").exists():
+        publish(maps)
     todo = [k for k, (src, text) in rows.items() if any(k not in maps[l] and l != src for l in LANGS)]
     errors = set()
     for batch, ids in enumerate([todo[:70]] + [todo[i:i+650] for i in range(70, len(todo), 650)]):
