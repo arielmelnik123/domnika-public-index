@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [translate.py]
+    paths: ['translate.py', '.github/workflows/translate.yml']
   schedule:
     - cron: "53 0,6,12,18 * * *"
 permissions:
@@ -26,7 +26,8 @@ jobs:
           python3 translate.py --check
       - name: Install CPU-only inference libraries
         if: steps.check.outputs.changed == 'yes'
-        run: python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: "ctranslate2>=4.6,<5" "sentencepiece>=0.2,<0.3" "numpy<3"
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: "ctranslate2>=4.6,<5" "sentencepiece>=0.2,<0.3" "numpy<3"
       - name: Generate and publish translated copy
         if: steps.check.outputs.changed == 'yes'
         env:
