@@ -1,6 +1,6 @@
 """Incremental offline translation of Domnika's public, sanitized advertisement text.
 
-Release offline-v2. OPUS-MT by Helsinki-NLP (CC BY 4.0)
+Release offline-v2.1. OPUS-MT by Helsinki-NLP (CC BY 4.0)
 https://github.com/Helsinki-NLP/OPUS-MT-train
 https://creativecommons.org/licenses/by/4.0/
 English to Russian uses the OPUS-MT model converted to CT2 by Sams200.
@@ -69,8 +69,13 @@ def load_rows():
     return catalog
 
 
+def revised():
+    f = OUT / "OPUS-MT.txt"
+    return f.exists() and "v2.1" in f.read_text()
+
+
 def existing(lang):
-    if lang == "ru" and not (OUT / "OPUS-MT.txt").exists():
+    if lang == "ru" and not revised():
         return {}
     path = OUT / (lang + ".json")
     return json.loads(path.read_text()) if path.exists() else {}
@@ -138,7 +143,8 @@ def opus_ru():
         decoder = sentencepiece.SentencePieceProcessor(model_file=str(dec))
         engine = ctranslate2.Translator(str(model_path), device="cpu", compute_type="int8",
                                        inter_threads=1, intra_threads=4)
-        return tokenizer, engine, "", decoder
+        needs_eos = not json.loads((model_path / "config.json").read_text()).get("add_source_eos", False)
+        return tokenizer, engine, "", decoder, needs_eos
 
 
 def model(src, dst):
@@ -171,7 +177,7 @@ def model(src, dst):
                sentencepiece.SentencePieceProcessor(model_file=str(root / "sentencepiece.model")))
         translator = ctranslate2.Translator(str(root / "model"), device="cpu", compute_type="int8",
                                            inter_threads=1, intra_threads=4)
-        MODELS[pair] = tok, translator, prefix, tok
+        MODELS[pair] = tok, translator, prefix, tok, False
     return MODELS[pair]
 
 
@@ -192,12 +198,14 @@ def pieces(text):
 def translate(items, src, dst):
     if not items:
         return {}
-    tok, mt, prefix, decoder = model(src, dst)
+    tok, mt, prefix, decoder, eos = model(src, dst)
     sentences = {k: list(pieces(text)) for k, text in items.items()}
     unique = list(dict.fromkeys(piece for a in sentences.values() for piece in a))
     batch = tok.encode(unique, out_type=str)
+    if eos:
+        batch = [ids + ["</s>"] for ids in batch]
     results = mt.translate_batch(batch, target_prefix=[[prefix]] * len(batch) if prefix else None,
-                                 beam_size=1, max_batch_size=1700, batch_type="tokens",
+                                 beam_size=2 if dst == "ru" else 1, max_batch_size=1700, batch_type="tokens",
                                  max_input_length=230, max_decoding_length=230, repetition_penalty=1.07)
     table = {}
     for s, result in zip(unique, results):
@@ -209,7 +217,7 @@ def translate(items, src, dst):
         if src == "bg":
             value = re.sub(r"(?i)\b(one|two|three|four|five|\d)[ -]bedroom(?=\s+apartment|\s+flat|[,.]|$)", r"\1-room", value)
         value = re.sub(r"(?<=\d)\s*([mм])2\b", r" \1²", value).strip(" ,")
-        if (not value or "<unk>" in value or "@" in value or "://" in value
+        if (re.search(r"(.{1,10})\1{4,}", value) or not value or "<unk>" in value or "@" in value or "://" in value
                 or re.search(r"\d{8,}", value) or len(value) > 4 * len(s) + 30):
             value = ""
         table[s] = value
@@ -223,7 +231,7 @@ def translate(items, src, dst):
 def publish(translations):
     OUT.mkdir(exist_ok=True)
     credit = OUT / "OPUS-MT.txt"
-    credit.write_text("Russian text generated locally with OPUS-MT by Helsinki-NLP. "
+    credit.write_text("Pipeline v2.1. Russian text generated locally with OPUS-MT by Helsinki-NLP. "
                       "English to Russian model and other OPUS-MT models licensed CC BY 4.0.\n"
                       "https://github.com/Helsinki-NLP/OPUS-MT-train\n"
                       "https://creativecommons.org/licenses/by/4.0/\n")
@@ -251,7 +259,7 @@ def main():
         return check(rows)
     maps = {lang: {k: s for k, s in existing(lang).items() if k in rows and rows[k][0] != lang}
             for lang in LANGS}
-    if not (OUT / "OPUS-MT.txt").exists():
+    if not revised():
         publish(maps)
     todo = [k for k, (src, text) in rows.items() if any(k not in maps[l] and l != src for l in LANGS)]
     errors = set()
@@ -272,6 +280,8 @@ def main():
                     continue
                 value = s if src == "en" or lang == "en" else maps["en"].get(k)
                 if value:
+                    if src == "bg" and lang != "en":
+                        value = re.sub(r"(?i)\b(one|two|three|four|five|\d)[ -]bedroom(?=\s+apartment|\s+flat|[,.]|$)", r"\1-room", value)
                     inputs[k] = value
             if inputs:
                 try:
