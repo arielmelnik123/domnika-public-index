@@ -3,14 +3,16 @@ import {load} from 'cheerio'
 const towns='София|Пловдив|Варна|Бургас|Русе|Стара Загора|Плевен|Велико Търново'.split('|')
 const ids='sofiya plovdiv varna burgas ruse stara-zagora pleven veliko-tarnovo'.split(' ')
 const now=Date.now(), rows=new Map(), counts={}
+const photos=(arr,n)=>[...new Set(arr.filter(u=>/^https:\/\//.test(u)&&!/(\/icons?\/|\.svg|sprite|logo|blank\.|placeholder)/i.test(u)&&(n!==0||u.includes('photosimotbg/'))))]
 const clean=s=>s.replace(/\s+/g,' ').replace(/\S+@\S+|(?:\+?359|0)(?:[\s().-]*\d){8,9}/g,'').trim().slice(0,850)
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8'))
 const get=async url=>{const a=await fetch(url,{signal:AbortSignal.timeout(18000),headers:{'User-Agent':'DOMNIKA-public-catalog/1.0 (+https://domnika.web.app)'}});if(!a.ok) throw Error(a.status);return a}
 try{
  const old=fs.existsSync('homes.json')?read('homes.json'):await (await get('https://domnika.web.app/homes.json')).json()
- for(const x of old)if(x.checked>now-259200000&&x.n<6)rows.set(x.url,{...x,details:clean(x.details||'')})
+ for(const x of old)if(x.checked>now-259200000&&x.n<6){x.imgs=photos(x.imgs,x.n);if(x.imgs.length)rows.set(x.url,{...x,details:clean(x.details||'')})}
 }catch(e){console.warn(e.message)}
 function add(x){
+ x.imgs=photos(x.imgs,x.n)
  if(!(x.p>0&&x.m>0&&x.r>0&&x.imgs[0]?.startsWith('https://')))return
  const first=rows.get(x.url)?.first||now
  rows.set(x.url,{...x,details:clean(x.details),first,checked:now})
@@ -35,14 +37,14 @@ async function collect(n){
  if(!href)continue
  const link=new URL(href,res.url)
  if(link.hostname.replace(/^www\./,'')!==['imot.bg','olx.bg','','imoti.info'][n])continue
- const details=n===3?txt('.parameters,.description'):n===0?txt('.info'):heading
+ const details=n===3?txt('.parameters')+' '+txt('.description'):n===0?txt('.info'):heading
  const p=Number(txt(n===1?'[data-testid=ad-price]':'.price').replace(/\s/g,'').match(/(\d+)(?:[.,]\d\d)?€/)?.[1])
  const m=Number((n===3?details:el.text()).match(/(\d+)\s*(?:кв|м²)/)?.[1])
  const r=Number(heading.match(/([1-9])\s*-?\s*ста/i)?.[1])||['едноста','двуста','триста','четириста'].findIndex(k=>heading.toLowerCase().includes(k))+1
  const imgs=el.find('img[src]').map((_,i)=>$(i).attr('src').replace(/^\/\//,'https://')).get().filter(u=>/^https:\/\//.test(u)).slice(0,5)
- add({b,c,d,n,url:link.origin+link.pathname,details,p,m,r,imgs})
+ add({b,c,d,n,url:(n===3?'https://imoti.info':link.origin)+link.pathname,details,p,m,r,imgs})
  }
- if((counts[n]||0)===total||page>1&&rows.size===before&&page>=4)break
+ if((counts[n]||0)===total){console.log(n,id,$('title').text().slice(0,70));break}
  const next=$('a[href]').filter((_,a)=>$(a).text().trim()===String(page+1)).first().attr('href')
  if(!next)break
  const target=new URL(next,res.url)
@@ -54,6 +56,18 @@ async function collect(n){
  }
 }
 await Promise.all([0,1,3].map(collect))
+if(fs.existsSync('partners.json'))for(const endpoint of read('partners.json')){
+try{
+ if(!/^https:\/\//.test(endpoint))continue
+ const items=await (await get(endpoint)).json()
+ for(const x of items){
+ const match=String(x.url).match(/^https:\/\/(?:www\.)?facebook\.com\/(marketplace\/item\/\d+|groups\/[\w.-]+\/posts\/\d+)\/?$/)
+ if(!match||!x.publicationAuthorized||!Number.isFinite(x.checked)||x.checked>now||now-x.checked>259200000||![0,1].includes(x.b)||!towns[x.c]||![x.m,x.r,x.p].every(Number.isFinite)||!Array.isArray(x.imgs))continue
+ const {b,c,m,p,r,url}=x
+ add({b,c,m,p,r,url,n:match[1].startsWith('marketplace')?6:7,details:String(x.details||''),imgs:x.imgs.slice(0,5),d:String(x.d||towns[c])})
+ }
+}catch(e){console.warn('Feed error',e.message)}
+}
 if(!Object.keys(counts).length)throw Error('No source refreshed')
 const status={checked:now,counts,total:rows.size}
 console.log(status)
