@@ -10,7 +10,7 @@ permissions:
   contents: write
 concurrency:
   group: translated-catalog
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   translate:
     if: github.repository == 'arielmelnik123/domnika-public-index' && github.event.repository.private == false
@@ -23,11 +23,11 @@ jobs:
       - name: Check for new descriptions
         id: check
         run: |
-          python3 translate.py --check
+          if grep -q "offline-v2" translate.py; then python3 translate.py --check; fi
       - name: Install CPU-only inference libraries
         if: steps.check.outputs.changed == 'yes'
         run: |
-          python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: "ctranslate2>=4.6,<5" "sentencepiece>=0.2,<0.3" "numpy<3"
+          python3 -m pip install --disable-pip-version-check --quiet --only-binary=:all: "ctranslate2>=4.6,<5" "sentencepiece>=0.2,<0.3" "numpy<3" "sacremoses>=0.1" "subword-nmt==0.3.8" "pyyaml>=6"
       - name: Generate and publish translated copy
         if: steps.check.outputs.changed == 'yes'
         env:
