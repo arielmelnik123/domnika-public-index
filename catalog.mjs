@@ -31,7 +31,14 @@ async function ski(){
  for(const card of $('.offer')){
  const el=$(card),s=el.text().replace(/\s+/g,' ').trim(),a=el.find('a[href*="apartament/imot-"]').first(),href=a.attr('href'),img=el.find('img').first().attr('src')
  if(!href||!img||!s.includes('Продажба')||!/Самоков\s+Реф/.test(s)||/Продаден|Резервиран/i.test(s))continue
- const m=Number(s.match(/([\d.]+)\s*м[2²]/)?.[1]),p=Number([...s.matchAll(/€\s*([0-9][0-9 ]*)/g)].at(-1)?.[1].replaceAll(' ',''))
+ const area=s.match(/(\d+(?:[.,]\d+)?)\s*м[2²]/i)
+ if(!area)continue
+ const m=Number(area[1].replace(',','.'))
+ const price=s.slice(0,area.index).split('€').at(-1).trim()
+ if(!/^\d{1,3}(?: \d{3}){1,3}$|^\d{4,8}$/.test(price))continue
+ const p=Number(price.replaceAll(' ',''))
+ const perMetre=Number(s.slice(area.index).match(/([\d.]+)\s*€\s*\/\s*м[2²]/)?.[1])
+ if(perMetre&&Math.abs(p/m-perMetre)>Math.max(5,perMetre*0.015))continue
  const r=['ednostaen','dvustaen','tristaen','chetiristaen'].findIndex(x=>href.includes('/imoti-'+x+'-apartament/'))+1
  if(m&&p&&r&&href.startsWith('/imoti-')&&img.startsWith('/images/'))add({n:8,c:197,b:1,p,m,r,d:'Самоков',url:home+href,imgs:[home+img],details:el.find('.title').text()})
  }
